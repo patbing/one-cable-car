@@ -1,0 +1,1 @@
+{ "name": "one-cable-car", "private": true, "type": "module", "license": "MIT", "scripts": { "test": "node --test" } }
