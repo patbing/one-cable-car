@@ -3,15 +3,36 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>One Cable Car</title>
+<title>One Cable Car — a village lives by the rule you write</title>
+<meta name="description" content="Write one rule for a mountain village. Eight residents plan their day around it, and a code-counted simulation shows what really happens on the one cable car.">
+<meta name="theme-color" content="#f3e9d2">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="css/style.css">
 <script defer src="https://cdn.jsdelivr.net/npm/@pollinations/ui@0.1.0-alpha.20/dist/connect.js"></script>
 </head>
 <body>
-<header><h1>One Cable Car</h1><polli-connect budget="1" expiry="1" models="openai/gpt-6-luna"></polli-connect></header>
-<main></main>
-<footer><a href="https://pollinations.ai/?ref=badge"><img src="https://raw.githubusercontent.com/pollinations/pollinations/main/packages/ui/src/brand/badge-made-with.svg" alt="Made with pollinations.ai" height="28"></a></footer>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header">
+  <a class="brand" href="./" id="brand-home" aria-label="One Cable Car, home">
+    <span class="brand-route" aria-hidden="true">1</span>
+    <span class="brand-stack">
+      <span class="brand-name">One Cable Car</span>
+      <span class="brand-sub">Upper ⇄ Lower · Timetable game</span>
+    </span>
+  </a>
+  <div class="account">
+    <span class="account-label" aria-hidden="true">Account</span>
+    <polli-connect budget="1" expiry="1" models="openai/gpt-6-luna"></polli-connect>
+  </div>
+</header>
+<main id="main" tabindex="-1"></main>
+<div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<footer class="site-footer">
+  <div class="footer-inner">
+    <p class="footer-line">No score. No correct ending. <span class="footer-sub">One rule at a time, counted by code.</span></p>
+    <a href="https://pollinations.ai/?ref=badge"><img src="https://raw.githubusercontent.com/pollinations/pollinations/main/packages/ui/src/brand/badge-made-with.svg" alt="Made with pollinations.ai" height="28"></a>
+  </div>
+</footer>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
