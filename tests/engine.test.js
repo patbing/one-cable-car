@@ -18,10 +18,17 @@ import {
     METRIC_KEYS,
     METRIC_DEFS,
     PHYSICAL_NOTICE,
+    EVENT_LIMIT,
+    QUIET_DAY_EVENT,
     rotatedResidents,
     normalizePlan,
     validateModelReply,
     normalizeReply,
+    stripOuterQuotes,
+    orderResidentsByObeys,
+    metWithMap,
+    scoreEvent,
+    rankEvents,
     planMapFromResidents,
     simulate,
     createBaseline,
@@ -41,10 +48,11 @@ const words = (text) => String(text).trim().split(/\s+/).filter(Boolean).length;
 
 function demoHistory() {
     const baseline = createBaseline();
+    let previousSim = baseline.sim;
     const days = DEMO_DAYS.map((item) => {
         const normalized = normalizeReply({ reading: item.reading, residents: item.residents });
         const sim = simulate(planMapFromResidents(normalized.residents), item.day);
-        return {
+        const record = {
             day: item.day,
             rule: item.rule,
             isBaseline: false,
@@ -52,8 +60,10 @@ function demoHistory() {
             residents: normalized.residents,
             sim,
             metrics: sim.metrics,
-            events: buildEvents(sim),
+            events: buildEvents(sim, previousSim),
         };
+        previousSim = sim;
+        return record;
     });
     return [baseline, ...days];
 }
@@ -109,7 +119,9 @@ test("town data: eight distinct residents, six hours and fixed capacities", () =
         school: 6,
         clinic: 2,
     });
-    for (const home of LOCATIONS.filter((p) => p.kind === "home")) assert.equal(home.capacity, 1);
+    for (const home of LOCATIONS.filter((p) => p.kind === "home")) {
+        assert.equal(home.capacity, 3, "a house fits its owner and two guests");
+    }
 
     for (const resident of RESIDENTS) {
         const home = LOCATION_BY_ID[resident.home];
@@ -118,9 +130,11 @@ test("town data: eight distinct residents, six hours and fixed capacities", () =
         assert.equal(home.owner, resident.id);
         assert.equal(home.village, resident.village);
         assert.ok(LOCATION_BY_ID[resident.work]);
+        assert.ok(resident.pronoun === "he" || resident.pronoun === "she", `${resident.name} pronoun`);
         assert.equal(resident.wishes.length, 2);
         for (const wish of resident.wishes) {
             assert.ok(wish.text.length > 0);
+            assert.ok(wish.short.length > 0, `${resident.id} ${wish.id} short phrase`);
             assert.equal(LOCATION_BY_ID[wish.placeId]?.kind, "public");
         }
         assert.equal(resident.usualDay.length, 6);
@@ -295,6 +309,142 @@ test("normalizeReply accepts long words, repairs broken plans and fills missing 
     assert.ok(normalized.repairs.some((line) => line.includes("unknown id")));
 });
 
+test("stripOuterQuotes removes one or more layers of quotes; resident cards put no and technically first", () => {
+    assert.equal(stripOuterQuotes('"The rule says no bread."'), "The rule says no bread.");
+    assert.equal(stripOuterQuotes("“The rule says no bread.”"), "The rule says no bread.");
+    assert.equal(stripOuterQuotes('""Double wrapped.""'), "Double wrapped.");
+    assert.equal(stripOuterQuotes("  'Single wrapped'  "), "Single wrapped");
+    assert.equal(stripOuterQuotes("She said 'technically' and left."), "She said 'technically' and left.");
+    assert.equal(stripOuterQuotes(""), "");
+
+    const normalized = normalizeReply({
+        reading: '“Nobody may carry bread uphill.”',
+        residents: [
+            { id: "oddny", plan: ["home-oddny"], obeys: "yes", says: '"The rule says nobody. I checked."' },
+            { id: "basile", plan: ["home-basile"], obeys: "technically", says: "“A roll is not bread uphill.”" },
+            { id: "lovis", plan: ["home-lovis"], obeys: "yes", says: "Tea fixes most things." },
+        ],
+    });
+    assert.equal(normalized.reading, "Nobody may carry bread uphill.");
+    const byId = Object.fromEntries(normalized.residents.map((entry) => [entry.id, entry]));
+    assert.equal(byId.oddny.says, "The rule says nobody. I checked.");
+    assert.equal(byId.basile.says, "A roll is not bread uphill.");
+    assert.equal(byId.lovis.says, "Tea fixes most things.");
+
+    const ordered = orderResidentsByObeys([
+        { id: "oddny", obeys: "yes" },
+        { id: "basile", obeys: "no" },
+        { id: "lovis", obeys: "yes" },
+        { id: "mirela", obeys: "technically" },
+        { id: "tovald", obeys: "technically" },
+        { id: "sunniva", obeys: "no" },
+        { id: "quirin", obeys: "yes" },
+        { id: "perpetua", obeys: "yes" },
+    ]);
+    assert.deepEqual(ordered.map((r) => r.id), [
+        "basile",
+        "sunniva",
+        "mirela",
+        "tovald",
+        "oddny",
+        "lovis",
+        "quirin",
+        "perpetua",
+    ]);
+    assert.deepEqual(
+        orderResidentsByObeys(createBaseline().residents).map((r) => r.id),
+        RESIDENT_IDS,
+        "the baseline has no obeys marks, so town order stays",
+    );
+});
+
+test("scoreEvent and rankEvents are pure, prefer changes and fall back to one quiet line", () => {
+    assert.equal(scoreEvent({ magnitude: 4, changed: false }), 4);
+    assert.ok(scoreEvent({ magnitude: 4, changed: true }) > scoreEvent({ magnitude: 4, changed: false }));
+    assert.equal(scoreEvent({ magnitude: 0, changed: true }), 0);
+    assert.equal(scoreEvent({ magnitude: -3, changed: true }), 0);
+    assert.equal(scoreEvent({}), 0);
+    assert.equal(scoreEvent(null), 0);
+
+    const candidates = [
+        { kind: "crowd", magnitude: 4, changed: false, text: "Steady crowd." },
+        { kind: "turn", magnitude: 5, changed: true, text: "New turn-away." },
+        { kind: "empty", magnitude: 3, changed: true, text: "Newly empty place." },
+        { kind: "wish", magnitude: 7, changed: false, text: "Steady miss." },
+    ];
+    const snapshot = JSON.parse(JSON.stringify(candidates));
+    const top = rankEvents(candidates, 3);
+    assert.deepEqual(candidates, snapshot, "rankEvents must not mutate its input");
+    assert.equal(top.length, 3);
+    assert.equal(top[0].text, "New turn-away.");
+    assert.equal(top[1].text, "Newly empty place.");
+    assert.equal(top[2].text, "Steady miss.");
+    assert.deepEqual(rankEvents(candidates, 1).map((item) => item.text), ["New turn-away."]);
+    assert.deepEqual(rankEvents([]).map((item) => item.text), [QUIET_DAY_EVENT]);
+    assert.equal(QUIET_DAY_EVENT, "A quiet day. The rule changed less than you might think.");
+    assert.equal(rankEvents([{ magnitude: 0, text: "Nothing." }])[0].text, QUIET_DAY_EVENT);
+
+    const quietSim = {
+        slots: PUBLIC_LOCATIONS.map((place) => ({
+            at: {},
+            occupancy: { [place.id]: 1 },
+        })),
+        transitions: [],
+        wishesByResident: Object.fromEntries(
+            RESIDENTS.map((resident) => [resident.id, { met: [...resident.wishes], missed: [] }]),
+        ),
+        lonelyIds: [],
+        maxCrowdDetail: { count: 1, locationId: "school", time: "9:00" },
+    };
+    assert.deepEqual(buildEvents(quietSim), [QUIET_DAY_EVENT]);
+});
+
+test("events are people-centred, at most three, and changes from yesterday come first", () => {
+    const baseline = createBaseline();
+    assert.equal(EVENT_LIMIT, 3);
+
+    // All-home day after the ordinary day: wishes met yesterday and missed
+    // today are changes, so they lead.
+    const allHome = simulate(allHomePlans(), 0);
+    const emptyAfter = buildEvents(allHome, baseline.sim);
+    assert.equal(emptyAfter.length, 3);
+    assert.ok(emptyAfter.includes("Oddny had her herb tea yesterday. Today she did not."));
+    assert.ok(emptyAfter.every((line) => !/wanted the .* car/.test(line)));
+
+    // A place that had a visitor yesterday and none today is a change too.
+    const clinicYesterday = allHomePlans();
+    clinicYesterday.quirin = ["home-quirin", "clinic", "home-quirin", "home-quirin", "home-quirin", "home-quirin"];
+    const clinicEvents = buildEvents(allHome, simulate(clinicYesterday, 0));
+    assert.equal(clinicEvents[0], "Nobody set foot in the Clinic all day.");
+
+    // Basile met his roll wish yesterday (the ordinary day) but not today.
+    const noRollPlans = Object.fromEntries(
+        RESIDENTS.map((resident) => [resident.id, [...resident.usualDay]]),
+    );
+    noRollPlans.basile = Array(SLOTS.length).fill("home-basile");
+    const noRoll = simulate(noRollPlans, 0);
+    const lostEvents = buildEvents(noRoll, baseline.sim);
+    assert.ok(lostEvents.includes("Basile had his roll yesterday. Today he did not."), lostEvents.join(" | "));
+    assert.equal(lostEvents.length, 3);
+
+    // A crowd that grew from yesterday is kept; the largest crowd is a
+    // plain counted line when nothing else about it changed.
+    const baselineEvents = baseline.events;
+    assert.ok(baselineEvents.includes("3 people crowded into Herb Garden at 13:00."));
+    assert.ok(baselineEvents.some((line) => line === "Lovis met nobody all day."));
+
+    // Meeting different people is measured from shared places.
+    const met = metWithMap(baseline.sim);
+    assert.equal(Object.keys(met).length, 8);
+    assert.ok(met.lovis.length >= 0 && Array.isArray(met.lovis));
+
+    for (const line of [...baselineEvents, ...emptyAfter, ...lostEvents]) {
+        assert.ok(!line.includes("Nobody was turned away"));
+        assert.ok(!line.includes("Every resident met"));
+        assert.ok(!/wanted the .* car .* fit/i.test(line));
+    }
+});
+
 test("validateModelReply accepts recoverable defects and rejects unusable shapes", () => {
     const validResidents = RESIDENTS.map((resident) => ({
         id: resident.id,
@@ -416,11 +566,14 @@ test("five people want the 13:00 car up: four board, one misses, two turn away a
     assert.equal(sim.metrics.maxCrowd, 4);
 
     const events = buildEvents(sim);
-    assert.equal(events.length, 5);
-    assert.equal(events[0], "5 people wanted the 13:00 car up. 4 fit. Perpetua did not.");
-    assert.equal(events[1], "Sunniva and Quirin were turned away at Herb Garden at 13:00. Herb Garden was full.");
-    assert.ok(events.some((line) => /^\d+ of 16 daily wishes came true\.$/.test(line)));
-    assert.ok(events[3].includes("The largest crowd was 4 people at Herb Garden at 13:00."));
+    assert.equal(events.length, 3);
+    assert.equal(
+        events[0],
+        "Perpetua missed the 13:00 car up and could not sip herb tea in the Herb Garden.",
+    );
+    assert.ok(events.includes("Sunniva was turned away at Herb Garden at 13:00. Herb Garden was full."));
+    assert.ok(events.includes("Quirin was turned away at Herb Garden at 13:00. Herb Garden was full."));
+    assert.ok(events.every((line) => !line.includes("daily wishes came true")));
 });
 
 test("four crossers fit exactly; day rotation changes who is left behind and repeats every eight days", () => {
@@ -538,11 +691,9 @@ test("baseline ordinary day: fixed hand-written counts, counted events and no mo
         maxCrowd: 3,
     });
     assert.deepEqual(baseline.events, [
-        "2 people wanted the 13:00 car up. 2 fit.",
         "Quirin was turned away at Bakery at 13:00. Bakery was full.",
-        "9 of 16 daily wishes came true.",
-        "Shared places were empty in 11 of 30 hour-slots. The largest crowd was 3 people at Herb Garden at 13:00.",
-        "1 of 8 residents met nobody all day.",
+        "3 people crowded into Herb Garden at 13:00.",
+        "Lovis met nobody all day.",
     ]);
     assert.equal(baseline.sim.emptyDetails.length, baseline.metrics.emptySlots);
     assert.equal(baseline.sim.lonelyIds.length, baseline.metrics.lonely);
@@ -573,11 +724,9 @@ test("staying home all day: no queues, no wishes, 30 empty place slots and every
     assert.ok(sim.transitions.every((transition) => transition.upQueue.length === 0 && transition.downQueue.length === 0));
     assert.equal(sim.lonelyIds.length, 8);
     assert.deepEqual(buildEvents(sim), [
-        "Nobody wanted the cable car at any hour. It still made all five round trips.",
-        "Nobody was turned away at a full place all day.",
-        "0 of 16 daily wishes came true.",
-        "Shared places were empty in 30 of 30 hour-slots. The largest crowd was 1 person at Oddny's house at 7:00.",
-        "8 of 8 residents met nobody all day.",
+        "Nobody set foot in the Observatory all day.",
+        "Nobody set foot in the Herb Garden all day.",
+        "Nobody set foot in the Bakery all day.",
     ]);
 });
 
@@ -733,7 +882,8 @@ test("five-day demo history closes with one timeline and a code-chosen surprise 
             assert.equal(entry.plan.length, 6);
             assert.equal(entry.plan[0], RESIDENT_BY_ID[entry.id].home);
             assert.ok(OBEYS_VALUES.includes(entry.obeys));
-            assert.ok(words(entry.says) > 0 && words(entry.says) <= 25, `Day ${item.day} ${entry.id} speech`);
+            assert.ok(words(entry.says) > 0 && words(entry.says) <= 20, `Day ${item.day} ${entry.id} speech`);
+            assert.ok(!entry.says.startsWith('"') && !entry.says.endsWith('"'), "no doubled quotes");
         }
     }
 
@@ -758,8 +908,7 @@ test("five-day demo history closes with one timeline and a code-chosen surprise 
         assert.equal(record.sim.slots.length, 6);
         assert.equal(record.sim.transitions.length, 5);
         assert.equal(Object.keys(record.metrics).length, 6);
-        assert.equal(record.events.length, 5);
-        assert.ok(record.events.length >= 3 && record.events.length <= 5);
+        assert.ok(record.events.length >= 1 && record.events.length <= 3);
         assertCapacityInvariant(record.sim);
         assert.equal(record.sim.emptyDetails.length, record.metrics.emptySlots);
         assert.ok(!record.events.join(" ").includes("undefined"));
@@ -795,9 +944,14 @@ test("buildPromptMessages asks for JSON, includes all eight residents and yester
     for (const resident of RESIDENTS) assert.ok(system.includes(resident.id), `${resident.id} in system prompt`);
     assert.ok(system.includes("Never use these stock phrases"));
     assert.ok(system.includes("20 words or fewer"));
-    assert.ok(system.includes("25 words or fewer"));
+    assert.ok(!system.includes("25 words or fewer"));
     assert.ok(system.includes('"obeys"'));
     assert.ok(system.includes("technically"));
+    assert.ok(system.includes("quote at most 4 words"));
+    assert.ok(system.includes("Do not write eight polite rule-keepers"));
+    assert.ok(system.includes("loophole finder"));
+    assert.ok(system.includes("Each house fits 3 people"));
+    assert.ok(!system.includes("Each house fits only its owner"));
 
     const dayOne = buildPromptMessages({
         day: 1,

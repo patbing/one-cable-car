@@ -16,6 +16,27 @@ import {
 
 export const OBEYS_VALUES = Object.freeze(["yes", "no", "technically"]);
 
+const OBEYS_CARD_ORDER = { no: 0, technically: 1, yes: 2 };
+
+/**
+ * Order residents for the day cards: rule-breakers ("no") first, then those
+ * who bent the rule ("technically"), then rule-keepers, then anyone unknown
+ * (the baseline). Ties keep town order.
+ */
+export function orderResidentsByObeys(residents) {
+    const list = Array.isArray(residents) ? residents : [];
+    return RESIDENTS.map((resident, index) => {
+        const entry = list.find((item) => item && item.id === resident.id);
+        const rank =
+            entry && Object.prototype.hasOwnProperty.call(OBEYS_CARD_ORDER, entry.obeys)
+                ? OBEYS_CARD_ORDER[entry.obeys]
+                : 3;
+        return { resident, index, rank };
+    })
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map((item) => item.resident);
+}
+
 export const METRIC_DEFS = Object.freeze({
     wishesMet: { label: "Wishes met", short: "Wishes", max: TOTAL_WISHES, scale: 16, hint: "out of 16" },
     missedBoardings: { label: "Left at the station", short: "Left behind", max: 40, scale: 8, hint: "could not board the car" },
@@ -91,6 +112,29 @@ export function validateModelReply(raw) {
     return { ok: errors.length === 0, errors };
 }
 
+/** Remove matching quotes around model text (straight, curly or repeated layers). */
+export function stripOuterQuotes(text) {
+    let value = String(text ?? "").trim();
+    const pairs = [
+        ['"', '"'],
+        ["'", "'"],
+        ["“", "”"],
+        ["‘", "’"],
+    ];
+    let changed = true;
+    while (changed && value.length >= 2) {
+        changed = false;
+        for (const [open, close] of pairs) {
+            if (value.length > open.length + close.length - 1 && value.startsWith(open) && value.endsWith(close)) {
+                value = value.slice(open.length, value.length - close.length).trim();
+                changed = true;
+                break;
+            }
+        }
+    }
+    return value;
+}
+
 /**
  * Repair a raw reply into all eight residents in town order.
  * Unknown places become home, a missing plan becomes the usual day,
@@ -98,7 +142,7 @@ export function validateModelReply(raw) {
  */
 export function normalizeReply(raw) {
     const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-    const reading = typeof source.reading === "string" ? source.reading.trim() : "";
+    const reading = typeof source.reading === "string" ? stripOuterQuotes(source.reading) : "";
     const entries = Array.isArray(source.residents) ? source.residents : [];
     const byId = new Map();
     const repairs = [];
@@ -156,7 +200,7 @@ export function normalizeReply(raw) {
 
         let says = "";
         if (typeof entry.says === "string") {
-            says = entry.says.trim();
+            says = stripOuterQuotes(entry.says);
         } else if (entry.says !== undefined) {
             repairs.push(`${resident.name}'s 'says' was not text; left empty.`);
         }
@@ -449,89 +493,219 @@ function times(count) {
     return `${count} ${count === 1 ? "time" : "times"}`;
 }
 
-/**
- * Build three to five event sentences from counted values only.
- * Here we always return five categories, each one tied to a count.
- */
-export function buildEvents(sim) {
-    const metrics = sim.metrics;
-    const events = [];
+export const EVENT_LIMIT = 3;
+export const QUIET_DAY_EVENT = "A quiet day. The rule changed less than you might think.";
 
-    // 1. Cable queue: the queue with the most people left behind, then the longest.
-    let cableBest = null;
-    for (const transition of sim.transitions) {
+function lowerFirst(text) {
+    const value = String(text ?? "");
+    return value ? value[0].toLowerCase() + value.slice(1) : value;
+}
+
+/** Ordered list of the residents each person shared a place with at any hour. */
+export function metWithMap(sim) {
+    const result = {};
+    const slots = Array.isArray(sim?.slots) ? sim.slots : [];
+    for (const resident of RESIDENTS) {
+        const met = new Set();
+        for (const slot of slots) {
+            const place = slot.at?.[resident.id];
+            if (!place || (slot.occupancy?.[place] ?? 0) <= 1) continue;
+            for (const otherId of RESIDENT_IDS) {
+                if (otherId !== resident.id && slot.at[otherId] === place) met.add(otherId);
+            }
+        }
+        result[resident.id] = RESIDENT_IDS.filter((id) => met.has(id));
+    }
+    return result;
+}
+
+function missedBoardingsList(sim) {
+    const list = [];
+    const transitions = Array.isArray(sim?.transitions) ? sim.transitions : [];
+    for (const transition of transitions) {
         for (const direction of ["up", "down"]) {
             const queue = direction === "up" ? transition.upQueue : transition.downQueue;
-            if (queue.length === 0) continue;
-            const missed = queue.filter((item) => !item.boarded);
-            const score = missed.length * 100 + queue.length;
-            if (!cableBest || score > cableBest.score) {
-                cableBest = { score, queue, missed, transition, direction };
+            for (const item of queue || []) {
+                if (!item.boarded) list.push({ ...item, direction, toTime: transition.toTime });
             }
         }
     }
-    if (!cableBest) {
-        events.push("Nobody wanted the cable car at any hour. It still made all five round trips.");
-    } else {
-        const wanted = cableBest.queue.length;
-        const fit = Math.min(wanted, CAR_CAPACITY);
-        let sentence = `${people(wanted)} wanted the ${cableBest.transition.toTime} car ${cableBest.direction}. ${fit} fit.`;
-        if (cableBest.missed.length > 0) {
-            sentence += ` ${nameList(cableBest.missed.map((item) => item.name))} did not.`;
+    return list;
+}
+
+function visitedPublicPlaces(sim) {
+    const visited = new Set();
+    const slots = Array.isArray(sim?.slots) ? sim.slots : [];
+    for (const place of PUBLIC_LOCATIONS) {
+        if (slots.some((slot) => (slot.occupancy?.[place.id] ?? 0) > 0)) visited.add(place.id);
+    }
+    return visited;
+}
+
+/**
+ * Pure notability score for one event candidate.
+ * `magnitude` is the counted size of the event (people, wishes, places).
+ * A change from yesterday (changed: true) gets a firm boost, so a change is
+ * chosen before a steady fact of the same size.
+ */
+export function scoreEvent(candidate = {}) {
+    const magnitude = Number(candidate?.magnitude);
+    if (!Number.isFinite(magnitude) || magnitude <= 0) return 0;
+    return candidate.changed ? magnitude * 2 + 4 : magnitude;
+}
+
+/**
+ * Pure ranking of event candidates. Highest score first; ties keep the order
+ * in which the candidates were built. When nothing happened, returns the
+ * single quiet-day line.
+ */
+export function rankEvents(candidates, limit = EVENT_LIMIT) {
+    const list = Array.isArray(candidates) ? candidates : [];
+    const max = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.trunc(Number(limit)) : EVENT_LIMIT;
+    const ranked = list
+        .map((candidate, index) => ({ candidate, index, score: scoreEvent(candidate) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score || a.index - b.index)
+        .slice(0, max);
+    if (ranked.length === 0) {
+        return [{ kind: "quiet", magnitude: 0, changed: false, text: QUIET_DAY_EVENT, score: 0 }];
+    }
+    return ranked.map(({ candidate, score }) => ({ ...candidate, score }));
+}
+
+/**
+ * Build up to three people-centred event sentences from counted values only.
+ * Every candidate comes from the simulation; when `previousSim` is given,
+ * changes from yesterday are scored higher and chosen first. Sentences that
+ * say nothing happened are never emitted; a truly empty day gets one quiet line.
+ */
+export function buildEvents(sim, previousSim = null, limit = EVENT_LIMIT) {
+    if (!sim || typeof sim !== "object") return [QUIET_DAY_EVENT];
+    const candidates = [];
+    const add = (kind, magnitude, changed, text) => {
+        if (!text) return;
+        candidates.push({ kind, magnitude, changed: Boolean(changed), text, order: candidates.length });
+    };
+    const previous = previousSim && Array.isArray(previousSim.slots) ? previousSim : null;
+
+    // 1. Wishes met yesterday but missed today.
+    if (previous) {
+        for (const resident of RESIDENTS) {
+            const before = previous.wishesByResident?.[resident.id];
+            const now = sim.wishesByResident?.[resident.id];
+            if (!before || !now) continue;
+            const beforeMet = new Set(before.met.map((wish) => wish.id));
+            for (const wish of now.missed) {
+                if (!beforeMet.has(wish.id)) continue;
+                const had = wish.short || lowerFirst(wish.text);
+                add(
+                    "wish-lost",
+                    6,
+                    true,
+                    `${resident.name} had ${had} yesterday. Today ${resident.pronoun || "they"} did not.`,
+                );
+            }
         }
-        events.push(sentence);
     }
 
-    // 2. Turn-away at a full door, grouped by arrival time and place.
-    const groups = new Map();
-    for (const transition of sim.transitions) {
-        for (const item of transition.turnedAway) {
-            const key = `${transition.toTime}|${item.dest}`;
-            if (!groups.has(key)) {
-                groups.set(key, {
-                    count: 0,
-                    names: [],
-                    time: transition.toTime,
-                    dest: item.dest,
-                });
-            }
-            const group = groups.get(key);
-            group.count += 1;
-            group.names.push(item.name);
-        }
-    }
-    let turnBest = null;
-    for (const group of groups.values()) {
-        if (!turnBest || group.count > turnBest.count) turnBest = group;
-    }
-    if (!turnBest) {
-        events.push("Nobody was turned away at a full place all day.");
-    } else {
-        const placeName = LOCATION_BY_ID[turnBest.dest].name;
-        events.push(
-            `${nameList(turnBest.names)} ${turnBest.count === 1 ? "was" : "were"} turned away at ${placeName} at ${turnBest.time}. ${placeName} was full.`,
+    // 2. People left at the station and the wish that slipped away because of it.
+    const prevMissed = new Set(missedBoardingsList(previous).map((item) => item.id));
+    for (const item of missedBoardingsList(sim)) {
+        const missedWishes = (sim.wishesByResident?.[item.id]?.missed || []).filter(
+            (wish) => wish.placeId === item.dest,
         );
+        const changed = Boolean(previous) && !prevMissed.has(item.id);
+        if (missedWishes.length > 0) {
+            for (const wish of missedWishes) {
+                add(
+                    "missed-wish",
+                    7,
+                    changed,
+                    `${item.name} missed the ${item.toTime} car ${item.direction} and could not ${lowerFirst(wish.text)}.`,
+                );
+            }
+        } else {
+            add(
+                "missed-car",
+                4,
+                changed,
+                `${item.name} missed the ${item.toTime} car ${item.direction} and stayed at ${item.fromName}.`,
+            );
+        }
     }
 
-    // 3. Wishes met, counted only in places people actually reached.
-    events.push(`${metrics.wishesMet} of ${TOTAL_WISHES} daily wishes came true.`);
-
-    // 4. Empty shared-place slots and the biggest crowd.
-    let shared = `Shared places were empty in ${metrics.emptySlots} of ${MAX_EMPTY_SLOTS} hour-slots.`;
-    if (sim.maxCrowdDetail) {
-        const crowdPlace = LOCATION_BY_ID[sim.maxCrowdDetail.locationId];
-        shared += ` The largest crowd was ${people(metrics.maxCrowd)} at ${crowdPlace.name} at ${sim.maxCrowdDetail.time}.`;
-    }
-    events.push(shared);
-
-    // 5. People who never shared a place with anyone.
-    if (metrics.lonely === 0) {
-        events.push("Every resident met at least one other person during the day.");
-    } else {
-        events.push(`${metrics.lonely} of ${RESIDENTS.length} residents met nobody all day.`);
+    // 3. People turned away at a full door, with the place.
+    const prevTurned = new Set(
+        (previous?.transitions || []).flatMap((transition) => transition.turnedAway.map((item) => item.id)),
+    );
+    for (const transition of sim.transitions || []) {
+        for (const item of transition.turnedAway || []) {
+            const changed = Boolean(previous) && !prevTurned.has(item.id);
+            add(
+                "turned-away",
+                5,
+                changed,
+                `${item.name} was turned away at ${item.destName} at ${transition.toTime}. ${item.destName} was full.`,
+            );
+        }
     }
 
-    return events;
+    // 4. People whose company changed a lot compared with yesterday.
+    if (previous) {
+        const beforeMet = metWithMap(previous);
+        const nowMet = metWithMap(sim);
+        for (const resident of RESIDENTS) {
+            const now = nowMet[resident.id];
+            const before = beforeMet[resident.id];
+            const beforeSet = new Set(before);
+            const nowSet = new Set(now);
+            const added = now.filter((id) => !beforeSet.has(id));
+            const removed = before.filter((id) => !nowSet.has(id));
+            const diff = added.length + removed.length;
+            if (diff < 2) continue;
+            const addedNames = nameList(added.map((id) => RESIDENT_BY_ID[id].name));
+            const removedNames = nameList(removed.map((id) => RESIDENT_BY_ID[id].name));
+            let text;
+            if (added.length && removed.length) {
+                text = `${resident.name} met ${addedNames} today instead of ${removedNames}.`;
+            } else if (added.length) {
+                text = `${resident.name} met ${addedNames} today, people ${resident.pronoun || "they"} had not met yesterday.`;
+            } else {
+                text = `${resident.name} did not meet ${removedNames} today, though ${resident.pronoun || "they"} did yesterday.`;
+            }
+            add("met-changed", 2 + diff, true, text);
+        }
+    }
+
+    // 5. Shared places nobody set foot in all day.
+    const visited = visitedPublicPlaces(sim);
+    const prevVisited = previous ? visitedPublicPlaces(previous) : null;
+    for (const place of PUBLIC_LOCATIONS) {
+        if (visited.has(place.id)) continue;
+        const changed = Boolean(prevVisited) && prevVisited.has(place.id);
+        add("place-empty", 3, changed, `Nobody set foot in the ${place.name} all day.`);
+    }
+
+    // 6. The busiest place of the day.
+    const detail = sim.maxCrowdDetail;
+    if (detail && detail.count >= 2) {
+        const place = LOCATION_BY_ID[detail.locationId];
+        if (place) {
+            const changed = Boolean(previous) && detail.count > Number(previous.metrics?.maxCrowd ?? 0);
+            add("crowd", 1 + detail.count, changed, `${people(detail.count)} crowded into ${place.name} at ${detail.time}.`);
+        }
+    }
+
+    // 7. People who met nobody all day.
+    const prevLonely = new Set(previous?.lonelyIds || []);
+    for (const id of sim.lonelyIds || []) {
+        const resident = RESIDENT_BY_ID[id];
+        if (!resident) continue;
+        const changed = Boolean(previous) && !prevLonely.has(id);
+        add("lonely", 2, changed, `${resident.name} met nobody all day.`);
+    }
+
+    return rankEvents(candidates, limit).map((item) => item.text);
 }
 
 /** Compare two metric sets. Positive delta means more, negative means fewer. */
@@ -764,7 +938,7 @@ export function buildSystemPrompt() {
         "PLACE IDS",
         "Upper village: home-oddny, home-lovis, home-tovald, home-quirin, observatory (capacity 4), herb-garden (capacity 4).",
         "Lower village: home-basile, home-mirela, home-sunniva, home-perpetua, bakery (capacity 3), school (capacity 6), clinic (capacity 2).",
-        "Each house fits only its owner. The five shared places are observatory, herb-garden, bakery, school and clinic.",
+        "Each house fits 3 people: its owner and up to two guests, so residents may visit each other at home. The five shared places are observatory, herb-garden, bakery, school and clinic.",
     ];
     return [
         "You write one day for ONE CABLE CAR, a quiet mountain-village timetable game. Reply with a single JSON object only. No markdown, no code fence, no words outside the JSON.",
@@ -785,8 +959,10 @@ export function buildSystemPrompt() {
         "- No balanced reassurance, no therapy tone, no proverbs, no emoji. Never use these stock phrases: \"rules are rules\", \"at the end of the day\", \"we are all in this together\", \"it is what it is\", \"together we can\", \"the rule is clear\", \"I suppose\".",
         "- Basile alone may use the single word \"technically\"; nobody else should.",
         "- reading: how the residents understood today's rule, 20 words or fewer, plain English.",
-        "- says: what this resident says about today's rule, 25 words or fewer, in their own voice. Keep it spoken, specific and in character.",
+        "- says: what this resident says about today's rule, 20 words or fewer, in their own voice. Keep it spoken, specific and in character. Do not repeat the rule text in full: if a resident quotes the rule, quote at most 4 words, never the whole sentence.",
         "- obeys: \"yes\" when they keep the rule, \"no\" when they break or ignore it, \"technically\" when they bend the wording and claim they kept it.",
+        "- Not all eight should quietly obey. It is funnier and truer when a resident whose personality bends or breaks rules (the loophole finder, the grumbler) bends or breaks it whenever they have an excuse. Do not write eight polite rule-keepers.",
+        "- Do not wrap says or reading in quotation marks; write the words only.",
         "- A plan is what each resident chooses to do, not what happens. They may plan to cross the village, but the car seats only 4 each way and full places turn people away, so plans can fail. A wish counts only if the person actually gets into that place.",
         "- Use yesterday's counted facts. A resident who was left at the station, turned away, met nobody or missed a wish should learn or adapt in a way that fits their own personality. Not everyone reacts the same way.",
         "",

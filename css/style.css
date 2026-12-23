@@ -1825,6 +1825,13 @@ textarea#rule-input:disabled {
     color: var(--ink);
 }
 
+.events-section {
+    padding: 13px 15px 6px;
+    background: var(--paper-light);
+    border: 2px solid var(--ink);
+    box-shadow: 4px 4px 0 var(--ink);
+}
+
 .events-list {
     list-style: none;
     counter-reset: ev;
@@ -1833,13 +1840,17 @@ textarea#rule-input:disabled {
 
 .events-list li {
     position: relative;
-    padding: 8px 0 8px 32px;
+    padding: 11px 0 11px 40px;
     border-bottom: 1px solid var(--line);
     color: var(--ink);
-    font-size: 15px;
-    font-weight: 600;
-    line-height: 1.45;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.4;
     overflow-wrap: anywhere;
+}
+
+.events-list li:last-child {
+    border-bottom: none;
 }
 
 .events-list li::before {
@@ -1847,10 +1858,10 @@ textarea#rule-input:disabled {
     content: counter(ev, decimal-leading-zero);
     position: absolute;
     left: 0;
-    top: 8px;
+    top: 12px;
     color: var(--red-dark);
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.03em;
     line-height: 2.1;
@@ -1911,11 +1922,11 @@ textarea#rule-input:disabled {
 }
 
 .badge {
-    padding: 2px 5px;
+    padding: 3px 6px;
     border: 1.5px solid var(--ink);
     color: var(--ink);
     font-family: var(--mono);
-    font-size: 8.5px;
+    font-size: 9.5px;
     font-weight: 700;
     letter-spacing: 0.03em;
     line-height: 1.3;
@@ -1924,19 +1935,31 @@ textarea#rule-input:disabled {
 }
 
 .badge-yes {
-    background: var(--ink);
-    color: var(--cream);
+    background: transparent;
+    border-color: var(--ink-2);
+    color: var(--ink-2);
 }
 
 .badge-no {
-    background: #f8e5dc;
-    border-color: var(--red-dark);
-    color: var(--red-dark);
+    background: var(--red);
+    border-color: var(--ink);
+    color: var(--cream);
+    box-shadow: 2px 2px 0 var(--ink);
 }
 
 .badge-technically {
-    background: repeating-linear-gradient(-45deg, #fbf6e9 0 5px, #d8c8aa 5px 6px);
+    background: #f2c14e;
+    border-color: var(--ink);
     color: var(--ink);
+    box-shadow: 2px 2px 0 var(--ink);
+}
+
+.resident-no {
+    background: #fdf0e8;
+}
+
+.resident-technically {
+    background: #fbf3da;
 }
 
 .speech {
@@ -2878,9 +2901,17 @@ textarea#rule-input:disabled {
         font-size: 36px;
     }
 
+    .events-section {
+        padding: 11px 11px 4px;
+    }
+
     .events-list li {
-        font-size: 14.5px;
-        padding-left: 28px;
+        font-size: 16px;
+        padding: 10px 0 10px 32px;
+    }
+
+    .events-list li::before {
+        top: 11px;
     }
 
     .demo-view {

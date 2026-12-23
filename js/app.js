@@ -29,6 +29,7 @@ import {
     formatTimelineText,
     physicalLimitNotice,
     buildPromptMessages,
+    orderResidentsByObeys,
 } from "./engine.js";
 import { DEMO_DAYS, DEMO_NOTE } from "./demo.js";
 
@@ -551,6 +552,19 @@ function buildMetricList(record, previous, prevLabel) {
     return h("dl", { class: "metrics-grid" }, tiles);
 }
 
+function obeysBadge(obeys) {
+    if (obeys === "no") {
+        return h("span", { class: "badge badge-no", text: "broke the rule · no" });
+    }
+    if (obeys === "technically") {
+        return h("span", { class: "badge badge-technically", text: "bent the rule · technically" });
+    }
+    if (obeys === "yes") {
+        return h("span", { class: "badge badge-yes", text: "kept the rule · yes" });
+    }
+    return null;
+}
+
 function buildResidentCard(record, resident) {
     const entry = record.residents.find((item) => item.id === resident.id) || {
         id: resident.id,
@@ -561,7 +575,10 @@ function buildResidentCard(record, resident) {
     const wish = record.sim.wishesByResident[resident.id];
     const card = h(
         "li",
-        { class: "resident-card", style: { "--person-color": resident.color } },
+        {
+            class: `resident-card${entry.obeys ? ` resident-${entry.obeys}` : ""}`,
+            style: { "--person-color": resident.color },
+        },
         h(
             "div",
             { class: "resident-head" },
@@ -572,9 +589,7 @@ function buildResidentCard(record, resident) {
                 h("strong", { class: "resident-name", text: resident.name }),
                 h("span", { class: "resident-role", text: resident.role }),
             ),
-            entry.obeys
-                ? h("span", { class: `badge badge-${entry.obeys}`, text: `obeys: ${entry.obeys}` })
-                : null,
+            obeysBadge(entry.obeys),
         ),
     );
 
@@ -689,8 +704,8 @@ function buildDayResult(context) {
         h(
             "div",
             { class: "section-head" },
-            h("h3", { id: "events-heading", text: "What the numbers say" }),
-            h("p", { class: "section-note", text: "Every sentence below is built from counted values, not written by the model." }),
+            h("h3", { id: "events-heading", text: "What happened" }),
+            h("p", { class: "section-note", text: "The day's biggest moments, chosen and written by the code from counted values, not by the model." }),
         ),
         h(
             "ol",
@@ -708,13 +723,13 @@ function buildDayResult(context) {
             h("h3", { id: "residents-heading", text: isBaseline ? "The eight residents" : "What they said" }),
             h(
                 "p",
-                { class: "section-note", text: "Lines are the residents' words. Wishes count only where the person actually arrived." },
+                { class: "section-note", text: "Lines are the residents' words. Rule-breakers and rule-benders come first. Wishes count only where the person actually arrived." },
             ),
         ),
         h(
             "ul",
             { class: "residents-grid" },
-            RESIDENTS.map((resident) => buildResidentCard(record, resident)),
+            orderResidentsByObeys(record.residents).map((resident) => buildResidentCard(record, resident)),
         ),
     );
 
@@ -722,9 +737,9 @@ function buildDayResult(context) {
         "article",
         { class: "day-result", "aria-labelledby": "day-heading" },
         dayHead,
+        eventsSection,
         mapSection,
         metricsSection,
-        eventsSection,
         residentsSection,
     );
 }
@@ -757,12 +772,22 @@ class MapPlayer {
     init() {
         this.buildDom();
         this.container.replaceChildren(this.root);
+        if (this.reduced) {
+            // Reduced motion: skip the playback and show the last hour, 19:00.
+            this.frame = this.totalFrames - 1;
+        }
         this.updateFrame(true);
         window.requestAnimationFrame(() => this.setCarPosition(true));
         window.addEventListener("resize", this.resizeHandler);
         if (typeof ResizeObserver === "function") {
             this.resizeObserver = new ResizeObserver(() => this.setCarPosition(true));
             this.resizeObserver.observe(this.stage);
+        }
+        // A finished day plays itself from 7:00 and stops at 19:00.
+        if (!this.reduced && !this.disabled) {
+            this.playing = true;
+            this.updateControls();
+            this.startTimer();
         }
     }
 
@@ -1237,8 +1262,16 @@ class MapPlayer {
     togglePlay() {
         if (this.disabled) return;
         this.playing = !this.playing;
-        if (this.playing) this.startTimer();
-        else this.stopTimer();
+        if (this.playing) {
+            if (this.frame >= this.totalFrames - 1) {
+                this.frame = 0;
+                this.updateFrame();
+                this.setCarPosition(true);
+            }
+            this.startTimer();
+        } else {
+            this.stopTimer();
+        }
         this.updateControls();
     }
 
@@ -1246,9 +1279,23 @@ class MapPlayer {
         this.stopTimer();
         const delay = Math.round(this.baseFrameMs / this.speed);
         this.timer = window.setInterval(() => {
-            this.frame = (this.frame + 1) % this.totalFrames;
+            if (this.frame >= this.totalFrames - 1) {
+                this.finishPlayback();
+                return;
+            }
+            this.frame += 1;
             this.updateFrame();
+            if (this.frame >= this.totalFrames - 1) this.finishPlayback();
         }, delay);
+    }
+
+    finishPlayback() {
+        this.stopTimer();
+        this.playing = false;
+        this.frame = this.totalFrames - 1;
+        this.updateFrame();
+        this.setCarPosition(true);
+        this.updateControls();
     }
 
     stopTimer() {
@@ -1597,7 +1644,7 @@ function renderLiveView() {
                 null,
                 h("li", { text: "Six hours: 7:00, 9:00, 11:00, 13:00, 16:00, 19:00. Each plan has six places and 7:00 is always home." }),
                 h("li", { text: "One red cable car makes five round trips. Four seats up and four seats down each time." }),
-                h("li", { text: "Capacities: Bakery 3, Clinic 2, Observatory 4, Herb Garden 4, School 6. Each house fits its owner." }),
+                h("li", { text: "Capacities: Bakery 3, Clinic 2, Observatory 4, Herb Garden 4, School 6. Each house fits 3 people (its owner and up to two guests)." }),
                 h("li", { text: "A full place turns people away at the door. People who cannot board stay where they were." }),
             ),
         ),
@@ -1677,7 +1724,7 @@ async function runLiveDay() {
                     reply = await chatJson(
                         MODEL,
                         buildPromptMessages({ day, rule, yesterday }, attempt === 2 ? lastErrors : null),
-                        { signal: controller.signal },
+                        { signal: controller.signal, reasoning_effort: "none" },
                     );
                 } finally {
                     window.clearTimeout(timeoutId);
@@ -1742,7 +1789,7 @@ async function runLiveDay() {
         residents: normalized.residents,
         sim,
         metrics: sim.metrics,
-        events: buildEvents(sim),
+        events: buildEvents(sim, yesterday.sim || null),
         repairs: normalized.repairs,
     };
     live.completed.push(record);
@@ -1772,10 +1819,12 @@ async function runLiveDay() {
 // ---------------------------------------------------------------------------
 
 function createDemoState() {
-    const records = DEMO_DAYS.map((item) => {
+    const records = [];
+    let previousSim = baseline.sim;
+    for (const item of DEMO_DAYS) {
         const normalized = normalizeReply({ reading: item.reading, residents: item.residents });
         const sim = simulate(planMapFromResidents(normalized.residents), item.day);
-        return {
+        const record = {
             day: item.day,
             rule: item.rule,
             isBaseline: false,
@@ -1783,10 +1832,12 @@ function createDemoState() {
             residents: normalized.residents,
             sim,
             metrics: sim.metrics,
-            events: buildEvents(sim),
+            events: buildEvents(sim, previousSim),
             repairs: normalized.repairs,
         };
-    });
+        records.push(record);
+        previousSim = sim;
+    }
     const history = [baseline, ...records];
     return {
         records,

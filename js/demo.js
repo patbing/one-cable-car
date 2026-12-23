@@ -69,7 +69,7 @@ export const DEMO_DAYS = [
                 id: "oddny",
                 plan: ["home-oddny", "observatory", "observatory", "clinic", "bakery", "home-oddny"],
                 obeys: "yes",
-                says: "Tovald is the person I like least. Good morning, Tovald. There. The rule is satisfied; I need not sit near him.",
+                says: "Tovald is the person I like least. Good morning, Tovald. There. Rule met; I need not sit near him.",
             },
             {
                 id: "basile",
@@ -179,13 +179,13 @@ export const DEMO_DAYS = [
                 id: "oddny",
                 plan: ["home-oddny", "observatory", "observatory", "herb-garden", "observatory", "home-oddny"],
                 obeys: "no",
-                says: "I queued for the Herb Garden at 11:00. It was full, so 13:00 found me at the Observatory. I noted the failure.",
+                says: "I tried the Herb Garden at 11:00. It was full; 13:00 found me at the Observatory. I noted the failure.",
             },
             {
                 id: "basile",
                 plan: ["home-basile", "bakery", "bakery", "herb-garden", "school", "home-basile"],
                 obeys: "no",
-                says: "I tried to leave my ovens for the Herb Garden. Four people fit; I was fifth. The Bakery got me instead.",
+                says: "I tried the Herb Garden for my ovens. Four people fit; I was fifth. The Bakery got me instead.",
             },
             {
                 id: "lovis",
@@ -197,7 +197,7 @@ export const DEMO_DAYS = [
                 id: "mirela",
                 plan: ["home-mirela", "clinic", "clinic", "herb-garden", "school", "home-mirela"],
                 obeys: "no",
-                says: "I queued for the Herb Garden at 11:00. The car was full. I spent 13:00 in the Clinic, which I did not choose.",
+                says: "I tried the Herb Garden at 11:00. The car was full. I spent 13:00 in the Clinic instead.",
             },
             {
                 id: "tovald",
@@ -270,7 +270,7 @@ export const DEMO_DAYS = [
                 id: "quirin",
                 plan: ["home-quirin", "school", "bakery", "herb-garden", "school", "home-quirin"],
                 obeys: "no",
-                says: "I inspected the Bakery at eleven. At one the Herb Garden was full, so I inspected the Bakery again. Two hours running.",
+                says: "The Bakery at eleven, then the Bakery again at one. The Herb Garden was full. Two hours running.",
             },
             {
                 id: "perpetua",
