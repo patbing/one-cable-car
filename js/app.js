@@ -599,6 +599,8 @@ function buildResidentCard(record, resident) {
         );
     } else if (entry.says) {
         card.append(h("blockquote", { class: "speech", text: `“${entry.says}”` }));
+    } else if (entry.obeys === null) {
+        card.append(h("p", { class: "speech-empty", text: "No answer came for this resident, so they kept their usual day." }));
     } else {
         card.append(h("p", { class: "speech-empty", text: "No words today." }));
     }
