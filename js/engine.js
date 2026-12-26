@@ -171,7 +171,7 @@ export function normalizeReply(raw) {
             return {
                 id: resident.id,
                 plan: [...resident.usualDay],
-                obeys: "no",
+                obeys: null,
                 says: "",
             };
         }

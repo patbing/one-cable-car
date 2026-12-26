@@ -299,7 +299,7 @@ test("normalizeReply accepts long words, repairs broken plans and fills missing 
     assert.equal(byId.quirin.obeys, "no");
 
     assert.deepEqual(byId.perpetua.plan, RESIDENT_BY_ID.perpetua.usualDay);
-    assert.equal(byId.perpetua.obeys, "no");
+    assert.equal(byId.perpetua.obeys, null);
     assert.equal(byId.perpetua.says, "");
 
     assert.ok(normalized.repairs.length >= 6);
